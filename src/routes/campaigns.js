@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { asc, desc, eq, inArray } from 'drizzle-orm';
 import { campaignRecipients, campaigns, db } from '../db/index.js';
 import { requireAuth } from '../lib/auth.js';
+import { findBlocked } from '../lib/blocklist.js';
 import { interruptCampaign } from '../lib/campaigns.js';
 import { clientFor } from '../lib/connections.js';
 import { HttpError, toId } from '../lib/errors.js';
@@ -17,6 +18,7 @@ const pause = () => new Promise((r) => setTimeout(r, MIN_DELAY + Math.random() *
 
 // POST /v1/campaigns { name, connection_id, template, language, image?, to: string[] }
 // -> 202 { campaign, recipients }. Sends one by one in the background.
+// Numbers in the connection's block list are recorded as 'blocked' and never sent.
 router.post('/', async (req, res) => {
   const { name, template: templateName, language = 'en_US', image } = req.body ?? {};
   if (!name?.trim()) throw new HttpError(400, 'name is required');
@@ -29,6 +31,11 @@ router.post('/', async (req, res) => {
   const template = await findTemplate(conn.id, templateName, language);
   const message = renderTemplate(template, { image: image?.trim() || undefined });
 
+  const phoneKey = (n) => n.replace(/[\s\-()]/g, '').replace(/^\+/, '');
+  const blockedSet = await findBlocked(conn.id, to.map(phoneKey));
+  const isBlocked = (n) => blockedSet.has(phoneKey(n));
+  const blockedCount = to.filter(isBlocked).length;
+
   const { campaign, recipients } = await db.transaction(async (tx) => {
     const [campaign] = await tx
       .insert(campaigns)
@@ -39,23 +46,33 @@ router.post('/', async (req, res) => {
         template: template.name,
         language: template.language,
         total: to.length,
+        blocked: blockedCount,
       })
       .returning();
     const recipients = await tx
       .insert(campaignRecipients)
-      .values(to.map((phone_number) => ({ campaign_id: campaign.id, phone_number })))
-      .returning({ id: campaignRecipients.id, phone_number: campaignRecipients.phone_number });
+      .values(
+        to.map((phone_number) =>
+          isBlocked(phone_number)
+            ? { campaign_id: campaign.id, phone_number, status: 'blocked', error: 'Number is in the block list' }
+            : { campaign_id: campaign.id, phone_number },
+        ),
+      )
+      .returning({
+        id: campaignRecipients.id,
+        phone_number: campaignRecipients.phone_number,
+        status: campaignRecipients.status,
+        error: campaignRecipients.error,
+      });
     return { campaign, recipients };
   });
 
   // Reply right away (202) so big campaigns never time out the request; sending
   // continues in the background. Poll GET /v1/campaigns/:id for progress.
-  res.status(202).json({
-    campaign,
-    recipients: recipients.map((r) => ({ ...r, status: 'pending' })),
-  });
+  res.status(202).json({ campaign, recipients });
 
-  dispatchCampaign(campaign.id, client, message, recipients).catch((err) =>
+  const toSend = recipients.filter((r) => r.status === 'pending');
+  dispatchCampaign(campaign.id, client, message, toSend).catch((err) =>
     console.error(`Campaign #${campaign.id} dispatch error:`, err),
   );
 });
@@ -86,7 +103,8 @@ async function dispatchCampaign(campaignId, client, message, recipients) {
     }
     await db
       .update(campaigns)
-      .set({ status: sent ? 'completed' : 'failed' })
+      // Nothing failed (e.g. every number was blocked) still counts as completed.
+      .set({ status: sent || !failed ? 'completed' : 'failed' })
       .where(eq(campaigns.id, campaignId));
   } catch (err) {
     // A DB write failed mid-send: don't leave the campaign stuck on 'sending'.

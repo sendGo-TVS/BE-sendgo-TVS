@@ -43,6 +43,13 @@
       "when": 1796013108345,
       "tag": "0005_tags_user_set_null",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796184931721,
+      "tag": "0006_blocked_numbers",
+      "breakpoints": true
     }
   ]
 }

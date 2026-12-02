@@ -80,6 +80,8 @@ export const campaigns = pgTable(
     total: integer('total').notNull().default(0),
     sent: integer('sent').notNull().default(0),
     failed: integer('failed').notNull().default(0),
+    // Recipients skipped because their number is in the connection's block list.
+    blocked: integer('blocked').notNull().default(0),
     created_at: createdAt(),
   },
   (t) => [index('campaigns_created_at').on(t.created_at)],
@@ -91,7 +93,7 @@ export const campaignRecipients = pgTable(
     id: id(),
     campaign_id: ref('campaign_id').notNull().references(() => campaigns.id, { onDelete: 'cascade' }),
     phone_number: text('phone_number').notNull(),
-    status: text('status').notNull().default('pending'),
+    status: text('status').notNull().default('pending'), // pending | sent | failed | blocked
     wa_message_id: text('wa_message_id'),
     error: text('error'),
     created_at: createdAt(),
@@ -152,4 +154,19 @@ export const contactTags = pgTable(
     index('contact_tags_tag_id').on(t.tag_id),
     index('contact_tags_account_phone').on(t.account_id, t.phone_number),
   ],
+);
+
+// Numbers that must never receive campaign messages from a connection.
+// Campaigns record them as 'blocked' recipients and skip sending.
+export const blockedNumbers = pgTable(
+  'blocked_numbers',
+  {
+    id: id(),
+    account_id: ref('account_id').notNull().references(() => connections.id, { onDelete: 'cascade' }),
+    phone_number: text('phone_number').notNull(),
+    reason: text('reason'),
+    created_by: ref('created_by').references(() => users.id, { onDelete: 'set null' }),
+    created_at: createdAt(),
+  },
+  (t) => [unique('blocked_numbers_account_phone').on(t.account_id, t.phone_number)],
 );

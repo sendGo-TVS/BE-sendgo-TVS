@@ -12,6 +12,7 @@ import { router as conversations } from './routes/conversations.js';
 import { router as dashboard } from './routes/dashboard.js';
 import { router as status } from './routes/status.js';
 import { router as tags } from './routes/tags.js';
+import { router as blocklist } from './routes/blocklist.js';
 
 const PORT = Number(process.env.PORT || 1337);
 const CORS_ORIGIN = (process.env.CORS_ORIGIN || 'http://localhost:3000').split(',').map((s) => s.trim());
@@ -33,6 +34,7 @@ app.use('/v1/campaigns', campaigns);
 app.use('/v1/dashboard', dashboard);
 app.use('/v1/status', status);
 app.use('/v1/tags', tags);
+app.use('/v1/blocklist', blocklist);
 app.use('/v1', conversations); // /conversations and /media
 
 app.use((req) => {
