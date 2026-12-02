@@ -26,6 +26,7 @@ router.get('/', async (req, res) => {
         sent: countWhere(sql`${r.status} = 'sent'`),
         failed: countWhere(sql`${r.status} = 'failed'`),
         pending: countWhere(sql`${r.status} = 'pending'`),
+        blocked: countWhere(sql`${r.status} = 'blocked'`),
       })
       .from(r)
       .where(gte(r.created_at, since)),
@@ -62,6 +63,7 @@ router.get('/', async (req, res) => {
       sent_total: recipients.sent,
       failed_total: recipients.failed,
       pending_total: recipients.pending,
+      blocked_total: recipients.blocked,
     },
     daily_messages: daily.rows,
     templates,
