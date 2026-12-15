@@ -1,7 +1,7 @@
 import { Router } from 'express';
-import { sql } from 'drizzle-orm';
+import { asc, sql } from 'drizzle-orm';
 import { connections, db } from '../db/index.js';
-import { requireAuth } from '../lib/auth.js';
+import { requireAdmin, requireAuth } from '../lib/auth.js';
 import { getConnection, linkUserConnection } from '../lib/connections.js';
 import { HttpError } from '../lib/errors.js';
 import { whapi, WhapiError } from '../whapi.js';
@@ -51,6 +51,22 @@ router.post('/', async (req, res) => {
   await linkUserConnection(req.user.id, conn.id);
 
   res.json({ ...conn, status: health.status?.text ?? null });
+});
+
+// GET /v1/connections -> { connections } (admin only)
+// Every connection, for picking which ones to link to a user. Tokens are left out.
+router.get('/', requireAdmin, async (_req, res) => {
+  const rows = await db
+    .select({
+      id: connections.id,
+      phone_number: connections.phone_number,
+      phone_number_id: connections.phone_number_id,
+      label: connections.label,
+      created_at: connections.created_at,
+    })
+    .from(connections)
+    .orderBy(asc(connections.id));
+  res.json({ connections: rows });
 });
 
 // GET /v1/connections/:id/status -> live Whapi channel status
