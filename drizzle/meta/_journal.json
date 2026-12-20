@@ -50,6 +50,13 @@
       "when": 1796184931721,
       "tag": "0006_blocked_numbers",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797767257726,
+      "tag": "0007_optout_link",
+      "breakpoints": true
     }
   ]
 }
