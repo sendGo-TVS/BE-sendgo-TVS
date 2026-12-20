@@ -82,6 +82,8 @@ export const campaigns = pgTable(
     failed: integer('failed').notNull().default(0),
     // Recipients skipped because their number is in the connection's block list.
     blocked: integer('blocked').notNull().default(0),
+    // Opt-out line added to each message ("{link}" = the recipient's own link), or null.
+    optout_text: text('optout_text'),
     created_at: createdAt(),
   },
   (t) => [index('campaigns_created_at').on(t.created_at)],
@@ -96,6 +98,8 @@ export const campaignRecipients = pgTable(
     status: text('status').notNull().default('pending'), // pending | sent | failed | blocked
     wa_message_id: text('wa_message_id'),
     error: text('error'),
+    // Random code in this recipient's opt-out link (/u/<code>); null when the campaign has none.
+    optout_token: text('optout_token').unique(),
     created_at: createdAt(),
   },
   (t) => [index('campaign_recipients_campaign').on(t.campaign_id)],

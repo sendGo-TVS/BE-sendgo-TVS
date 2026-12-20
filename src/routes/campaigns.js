@@ -4,6 +4,7 @@ import { campaignRecipients, campaigns, db } from '../db/index.js';
 import { requireAuth } from '../lib/auth.js';
 import { findBlocked } from '../lib/blocklist.js';
 import { interruptCampaign } from '../lib/campaigns.js';
+import { newOptOutToken, normalizeOptOutText, OPTOUT_PLACEHOLDER, optOutLink, withOptOut } from '../lib/optout.js';
 import { clientFor } from '../lib/connections.js';
 import { HttpError, toId } from '../lib/errors.js';
 import { findTemplate, renderTemplate, sendRendered } from '../lib/templates.js';
@@ -16,9 +17,10 @@ const MIN_DELAY = Number(process.env.SEND_DELAY_MIN_MS ?? 2000);
 const MAX_DELAY = Number(process.env.SEND_DELAY_MAX_MS ?? 5000);
 const pause = () => new Promise((r) => setTimeout(r, MIN_DELAY + Math.random() * Math.max(0, MAX_DELAY - MIN_DELAY)));
 
-// POST /v1/campaigns { name, connection_id, template, language, image?, to: string[] }
+// POST /v1/campaigns { name, connection_id, template, language, image?, optout_text?, to: string[] }
 // -> 202 { campaign, recipients }. Sends one by one in the background.
 // Numbers in the connection's block list are recorded as 'blocked' and never sent.
+// optout_text (must contain {link}) is added to each message with that recipient's own opt-out link.
 router.post('/', async (req, res) => {
   const { name, template: templateName, language = 'en_US', image } = req.body ?? {};
   if (!name?.trim()) throw new HttpError(400, 'name is required');
@@ -30,6 +32,7 @@ router.post('/', async (req, res) => {
   const { conn, client } = await clientFor(req.body?.connection_id);
   const template = await findTemplate(conn.id, templateName, language);
   const message = renderTemplate(template, { image: image?.trim() || undefined });
+  const optoutText = normalizeOptOutText(req.body?.optout_text);
 
   const phoneKey = (n) => n.replace(/[\s\-()]/g, '').replace(/^\+/, '');
   const blockedSet = await findBlocked(conn.id, to.map(phoneKey));
@@ -47,6 +50,7 @@ router.post('/', async (req, res) => {
         language: template.language,
         total: to.length,
         blocked: blockedCount,
+        optout_text: optoutText,
       })
       .returning();
     const recipients = await tx
@@ -55,7 +59,7 @@ router.post('/', async (req, res) => {
         to.map((phone_number) =>
           isBlocked(phone_number)
             ? { campaign_id: campaign.id, phone_number, status: 'blocked', error: 'Number is in the block list' }
-            : { campaign_id: campaign.id, phone_number },
+            : { campaign_id: campaign.id, phone_number, optout_token: optoutText ? newOptOutToken() : null },
         ),
       )
       .returning({
@@ -63,22 +67,26 @@ router.post('/', async (req, res) => {
         phone_number: campaignRecipients.phone_number,
         status: campaignRecipients.status,
         error: campaignRecipients.error,
+        optout_token: campaignRecipients.optout_token,
       });
     return { campaign, recipients };
   });
 
   // Reply right away (202) so big campaigns never time out the request; sending
   // continues in the background. Poll GET /v1/campaigns/:id for progress.
-  res.status(202).json({ campaign, recipients });
+  res.status(202).json({ campaign, recipients: recipients.map(({ optout_token, ...r }) => r) });
 
+  // Each recipient gets their own message when there is an opt-out link in it.
+  const messageFor = (r) =>
+    r.optout_token ? withOptOut(message, optoutText.replaceAll(OPTOUT_PLACEHOLDER, optOutLink(r.optout_token))) : message;
   const toSend = recipients.filter((r) => r.status === 'pending');
-  dispatchCampaign(campaign.id, client, message, toSend).catch((err) =>
+  dispatchCampaign(campaign.id, client, messageFor, toSend).catch((err) =>
     console.error(`Campaign #${campaign.id} dispatch error:`, err),
   );
 });
 
 /** Sends to each recipient in turn, recording each result and the campaign's progress. */
-async function dispatchCampaign(campaignId, client, message, recipients) {
+async function dispatchCampaign(campaignId, client, messageFor, recipients) {
   let sent = 0;
   let failed = 0;
   try {
@@ -86,9 +94,16 @@ async function dispatchCampaign(campaignId, client, message, recipients) {
       if (i > 0) await pause();
       let update;
       try {
+        const message = messageFor(r);
         const data = await sendRendered(client, r.phone_number, message);
         update = { status: 'sent', wa_message_id: data.message?.id ?? null };
         sent += 1;
+        // Polls can't hold extra text: the opt-out line follows as its own message.
+        if (message.after) {
+          await client.sendText(r.phone_number, message.after).catch((err) =>
+            console.warn(`Campaign #${campaignId}: opt-out line not sent to ${r.phone_number}: ${err.message}`),
+          );
+        }
       } catch (err) {
         update = { status: 'failed', error: err.message };
         failed += 1;
@@ -127,7 +142,8 @@ router.get('/:id', async (req, res) => {
     .from(campaignRecipients)
     .where(eq(campaignRecipients.campaign_id, campaign.id))
     .orderBy(asc(campaignRecipients.id));
-  res.json({ ...campaign, recipients });
+  // Opt-out codes stay private: anyone holding one can opt that number out.
+  res.json({ ...campaign, recipients: recipients.map(({ optout_token, ...r }) => r) });
 });
 
 // DELETE /v1/campaigns/:id
