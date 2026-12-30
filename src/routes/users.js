@@ -4,6 +4,7 @@ import { db, users } from '../db/index.js';
 import { hashPassword, publicUser, requireAdmin, requireAuth, userFromRequest, VALID_ROLES } from '../lib/auth.js';
 import { connectionsForUser, getConnection, linkUserConnection } from '../lib/connections.js';
 import { HttpError, toId } from '../lib/errors.js';
+import { setUserTags, tagsForUser } from '../lib/userTags.js';
 
 export const router = Router();
 
@@ -110,4 +111,20 @@ router.post('/:id/connections', requireAdmin, async (req, res) => {
   const conn = await getConnection(req.body?.connection_id);
   await linkUserConnection(user.id, conn.id);
   res.json({ connections: await connectionsForUser(user.id) });
+});
+
+// GET /v1/users/:id/tags -> { tags } (yourself, or any user if admin)
+router.get('/:id/tags', async (req, res) => {
+  const user = await getUser(req.params.id);
+  if (user.id !== req.user.id && req.user.role !== 'admin') {
+    throw new HttpError(403, 'You can only view your own tags');
+  }
+  res.json({ tags: await tagsForUser(user.id) });
+});
+
+// PUT /v1/users/:id/tags { tag_ids: number[] } -> { tags } (admin only)
+// Replaces the user's tags. They limit which inbox chats a non-admin user sees.
+router.put('/:id/tags', requireAdmin, async (req, res) => {
+  const user = await getUser(req.params.id);
+  res.json({ tags: await setUserTags(user.id, req.body?.tag_ids) });
 });

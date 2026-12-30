@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { Readable } from 'node:stream';
 import { requireAuth } from '../lib/auth.js';
-import { clientFor } from '../lib/connections.js';
+import { assertUserConnection, clientFor } from '../lib/connections.js';
 import { HttpError } from '../lib/errors.js';
-import { WhapiError } from '../whapi.js';
+import { assertInScope, inboxScope, phoneKey } from '../lib/userTags.js';
+import { whapi, WhapiError } from '../whapi.js';
 
 // The inbox reads chats live from Whapi, so no webhook or public URL is needed.
 export const router = Router();
@@ -50,16 +51,30 @@ function toThreadMessage(m) {
   };
 }
 
+/**
+ * The caller's connection and Whapi client, after checking they are linked to it,
+ * plus their inbox scope (null = all chats, else the numbers in their tags).
+ */
+async function inboxAccess(req, connectionId) {
+  if (connectionId === undefined || connectionId === null || connectionId === '') {
+    throw new HttpError(400, 'connection_id is required');
+  }
+  const conn = await assertUserConnection(req.user.id, connectionId, req.user.role);
+  return { client: whapi(conn.access_token), scope: await inboxScope(req.user, conn.id) };
+}
+
 const wrapWhapi = (err) =>
   err instanceof WhapiError ? new HttpError(502, `Whapi: ${err.message}`, JSON.stringify(err.data)) : err;
 
-// GET /v1/conversations?connection_id= -> { conversations }
+// GET /v1/conversations?connection_id= -> { conversations, restricted, tag_numbers }
+// Non-admins see only chats whose number is in one of their tags (none without tags).
 router.get('/conversations', requireAuth, async (req, res) => {
-  const { client } = await clientFor(req.query.connection_id);
+  const { client, scope } = await inboxAccess(req, req.query.connection_id);
   const { chats = [] } = await client.chats(100).catch((e) => Promise.reject(wrapWhapi(e)));
 
   const conversations = chats
     .filter((c) => c.type === 'contact' || c.type === 'group')
+    .filter((c) => !scope || (c.type === 'contact' && scope.has(phoneKey(c.id))))
     .map((c) => {
       const last = c.last_message ?? {};
       const media = last.image || last.sticker;
@@ -76,12 +91,13 @@ router.get('/conversations', requireAuth, async (req, res) => {
     })
     .sort((a, b) => (b.last_at ?? '').localeCompare(a.last_at ?? ''));
 
-  res.json({ conversations });
+  res.json({ conversations, restricted: !!scope, tag_numbers: scope ? scope.size : null });
 });
 
 // GET /v1/conversations/:number?connection_id= -> { number, reply_window, messages }
 router.get('/conversations/:number', requireAuth, async (req, res) => {
-  const { client } = await clientFor(req.query.connection_id);
+  const { client, scope } = await inboxAccess(req, req.query.connection_id);
+  assertInScope(scope, req.params.number);
   const { messages = [] } = await client
     .messages(toChatId(req.params.number), 100)
     .catch((e) => Promise.reject(wrapWhapi(e)));
@@ -99,7 +115,8 @@ router.get('/conversations/:number', requireAuth, async (req, res) => {
 
 // POST /v1/conversations/:number/reply { connection_id, text?, image? }
 router.post('/conversations/:number/reply', requireAuth, async (req, res) => {
-  const { client } = await clientFor(req.body?.connection_id);
+  const { client, scope } = await inboxAccess(req, req.body?.connection_id);
+  assertInScope(scope, req.params.number);
   const text = String(req.body?.text ?? '').trim();
   const image = String(req.body?.image ?? '').trim();
   if (!text && !image) throw new HttpError(400, 'text or image is required');
