@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { asc, sql } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { connections, db } from '../db/index.js';
 import { requireAdmin, requireAuth } from '../lib/auth.js';
 import { getConnection, linkUserConnection } from '../lib/connections.js';
@@ -78,4 +78,14 @@ router.get('/:id/status', async (req, res) => {
   } catch (err) {
     throw new HttpError(502, `Could not reach Whapi: ${err.message}`);
   }
+});
+
+// DELETE /v1/connections/:id -> { deleted } (admin only)
+// Permanently deletes the connection for everyone. The database also removes its
+// templates, campaigns (and recipients), statuses, tags, block list and user links.
+// A campaign still sending stops at its next recipient.
+router.delete('/:id', requireAdmin, async (req, res) => {
+  const conn = await getConnection(req.params.id, 'id');
+  await db.delete(connections).where(eq(connections.id, conn.id));
+  res.json({ deleted: conn.id });
 });
