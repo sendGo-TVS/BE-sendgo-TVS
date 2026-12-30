@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import { db, users } from '../db/index.js';
 import { hashPassword, publicUser, requireAdmin, requireAuth, userFromRequest, VALID_ROLES } from '../lib/auth.js';
-import { connectionsForUser, getConnection, linkUserConnection } from '../lib/connections.js';
+import { connectionsForUser, getConnection, linkUserConnection, unlinkUserConnection } from '../lib/connections.js';
 import { HttpError, toId } from '../lib/errors.js';
 import { setUserTags, tagsForUser } from '../lib/userTags.js';
 
@@ -110,6 +110,17 @@ router.post('/:id/connections', requireAdmin, async (req, res) => {
   const user = await getUser(req.params.id);
   const conn = await getConnection(req.body?.connection_id);
   await linkUserConnection(user.id, conn.id);
+  res.json({ connections: await connectionsForUser(user.id) });
+});
+
+// DELETE /v1/users/:id/connections/:connectionId -> { connections } (admin only)
+// Also drops the user's inbox tags on that connection.
+router.delete('/:id/connections/:connectionId', requireAdmin, async (req, res) => {
+  const user = await getUser(req.params.id);
+  const conn = await getConnection(req.params.connectionId);
+  if (!(await unlinkUserConnection(user.id, conn.id))) {
+    throw new HttpError(404, `Connection #${conn.id} is not linked to this user`);
+  }
   res.json({ connections: await connectionsForUser(user.id) });
 });
 

@@ -1,5 +1,5 @@
-import { and, asc, eq } from 'drizzle-orm';
-import { connections, db, userConnections } from '../db/index.js';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import { connections, db, tags, userConnections, userTags } from '../db/index.js';
 import { whapi } from '../whapi.js';
 import { HttpError, toId } from './errors.js';
 
@@ -45,4 +45,21 @@ export async function connectionsForUser(userId) {
 
 export function linkUserConnection(userId, connectionId) {
   return db.insert(userConnections).values({ user_id: userId, connection_id: connectionId }).onConflictDoNothing();
+}
+
+/**
+ * Removes a user's access to a connection, and their inbox tags on it (they
+ * can't use them without the connection). Returns false if it wasn't linked.
+ */
+export async function unlinkUserConnection(userId, connectionId) {
+  return db.transaction(async (tx) => {
+    const removed = await tx
+      .delete(userConnections)
+      .where(and(eq(userConnections.user_id, userId), eq(userConnections.connection_id, connectionId)))
+      .returning({ id: userConnections.connection_id });
+    if (!removed.length) return false;
+    const connTags = tx.select({ id: tags.id }).from(tags).where(eq(tags.account_id, connectionId));
+    await tx.delete(userTags).where(and(eq(userTags.user_id, userId), inArray(userTags.tag_id, connTags)));
+    return true;
+  });
 }
