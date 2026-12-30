@@ -57,6 +57,13 @@
       "when": 1797767257726,
       "tag": "0007_optout_link",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798651329484,
+      "tag": "0008_user_tags",
+      "breakpoints": true
     }
   ]
 }

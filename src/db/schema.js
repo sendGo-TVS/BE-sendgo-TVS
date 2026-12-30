@@ -160,6 +160,18 @@ export const contactTags = pgTable(
   ],
 );
 
+// Tags assigned to a user. A non-admin user sees only inbox chats whose number
+// is in one of their tags (and none when they have no tags). Admins see all.
+export const userTags = pgTable(
+  'user_tags',
+  {
+    user_id: ref('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    tag_id: ref('tag_id').notNull().references(() => tags.id, { onDelete: 'cascade' }),
+    created_at: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.user_id, t.tag_id] }), index('user_tags_tag_id').on(t.tag_id)],
+);
+
 // Numbers that must never receive campaign messages from a connection.
 // Campaigns record them as 'blocked' recipients and skip sending.
 export const blockedNumbers = pgTable(
